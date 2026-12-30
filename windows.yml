@@ -1,0 +1,132 @@
+name: Сборка для Windows
+
+# Запуск руками (кнопка "Run workflow" справа). Берёт окно программы из репозитория HXM3BXY/lupik (папка ui),
+# оболочку для Windows из этого репозитория, собирает программу, проверяет, что она запускается,
+# и кладёт архив на страницу "Releases" этого репозитория. Репозиторий lupik эта сборка не меняет.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ui_branch:
+        description: "Откуда брать окно программы (ветка репозитория lupik)"
+        type: choice
+        default: main
+        options:
+          - main
+          - release
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-lupik-windows
+  cancel-in-progress: false
+
+jobs:
+  win:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/checkout@v4
+        with:
+          repository: HXM3BXY/lupik
+          ref: ${{ inputs.ui_branch }}
+          path: lupik
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Подготовить папку программы
+        shell: bash
+        run: |
+          set -euo pipefail
+          SRC=lupik
+          read -r VER BN _ < "$SRC/version.txt" || true
+          BN=$(printf '%s' "${BN:-0}" | tr -d '\r\n')
+          [ -n "${VER:-}" ] || { echo "::error::version.txt пустой"; exit 1; }
+          IV=$(grep -o "U={cur:'[0-9.]*'" "$SRC/ui/index.html" | head -1 | tr -cd '0-9.' || true)
+          if [ "$IV" != "$VER" ]; then
+            echo "::error::в ui/index.html версия $IV, а в version.txt $VER: файлы интерфейса не загрузились или лежат не в своей папке"
+            exit 1
+          fi
+          # если нужный файл лежит в корне репозитория, а не в ui (так бывает), берём его оттуда, как и при сборке для Mac
+          for f in $(grep -o '<script[^>]*src="[^"]*"' "$SRC/ui/index.html" | sed 's/.*src="//;s/"$//') $(grep -o "[A-Za-z0-9_-][A-Za-z0-9_-]*\.\(jpg\|png\)" "$SRC/ui/index.html" | sort -u); do
+            if [ ! -f "$SRC/ui/$f" ] && [ -f "$SRC/$f" ]; then cp -f "$SRC/$f" "$SRC/ui/$f" && echo "== файла ui/$f не было, взял из корня"; fi
+          done
+          MISS=""
+          for f in $(grep -o '<script[^>]*src="[^"]*"' "$SRC/ui/index.html" | sed 's/.*src="//;s/"$//'); do [ -f "$SRC/ui/$f" ] || MISS="$MISS $f"; done
+          for f in $(grep -o "[A-Za-z0-9_-][A-Za-z0-9_-]*\.\(jpg\|png\)" "$SRC/ui/index.html" | sort -u); do [ -f "$SRC/ui/$f" ] || MISS="$MISS $f"; done
+          if [ -f "$SRC/ui/radio-tracks.js" ]; then
+            for f in $(grep -o '"f":"[^"]*"' "$SRC/ui/radio-tracks.js" | sed 's/"f":"//;s/"$//'); do [ -f "$SRC/ui/tracks/$f" ] || MISS="$MISS tracks/$f"; done
+          fi
+          if [ -n "$MISS" ]; then echo "::error::в ui не хватает файлов:$MISS"; exit 1; fi
+          rm -rf stage; mkdir -p stage/app
+          cp main.js preload.js icon.png stage/app/
+          cp icon.ico stage/icon.ico
+          cp -r "$SRC/ui" stage/app/ui
+          rm -f stage/app/ui/*-typing.jpg
+          printf '{"version":"%s","build":%s}\n' "$VER" "$BN" > stage/app/version.json
+          printf '{"name":"lupik","productName":"Lupik","version":"%s.0","description":"Lupik","main":"main.js"}\n' "$VER" > stage/app/package.json
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          echo "== ЛУПИК v$VER (сборка $BN) для Windows, окно взято из ветки ${{ inputs.ui_branch }}"
+
+      - name: Собрать программу
+        shell: bash
+        working-directory: stage
+        run: |
+          set -euo pipefail
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund electron@45.8.3 @electron/packager@20.3.1
+          npx @electron/packager app Lupik --platform=win32 --arch=x64 --out=dist --overwrite --no-asar --icon=icon.ico --app-version="$VER" --win32metadata.ProductName=Lupik --win32metadata.FileDescription=Lupik
+          mv dist/Lupik-win32-x64 dist/Lupik
+          # из языковых файлов оставляем английский и русский: так архив меньше на десятки мегабайт
+          for f in dist/Lupik/locales/*.pak; do
+            case "$f" in
+              */en-US.pak|*/ru.pak) ;;
+              *) rm -f "$f" ;;
+            esac
+          done
+          cp ../README-Windows.txt dist/Lupik/README-Windows.txt
+          ls dist/Lupik | head -30
+
+      - name: Проверить, что программа запускается
+        shell: pwsh
+        working-directory: stage
+        continue-on-error: true
+        run: |
+          $exe = Join-Path $PWD 'dist\Lupik\Lupik.exe'
+          $out = Join-Path $PWD 'smoke.json'
+          $p = Start-Process -FilePath $exe -ArgumentList '--smoke', "--smoke-out=$out" -PassThru
+          if (-not $p.WaitForExit(120000)) {
+            $p.Kill()
+            Write-Host "::error::программа не ответила за 2 минуты"
+            exit 1
+          }
+          if (Test-Path $out) { Get-Content $out }
+          if ($p.ExitCode -ne 0) {
+            Write-Host "::error::самопроверка не прошла (см. строки выше)"
+            exit 1
+          }
+          Write-Host "== самопроверка прошла: окно загрузилось, связь с оболочкой работает"
+
+      - name: Упаковать и выложить на страницу Releases
+        shell: bash
+        working-directory: stage/dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ZIP="Lupik-Windows-v${VER}.zip"
+          7z a -tzip -mx=5 "$ZIP" Lupik > /dev/null
+          ls -la "$ZIP"
+          TAG="v${VER}"
+          NOTES="ЛУПИК ${VER} для Windows. Распакуйте архив, откройте папку Lupik и запустите Lupik.exe. Подробности в файле README-Windows.txt внутри папки."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --title "ЛУПИК для Windows ${VER}" --notes "$NOTES" --latest
+          fi
+          echo "== готово: страница Releases, тег $TAG"
