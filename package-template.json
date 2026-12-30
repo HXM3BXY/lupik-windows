@@ -1,0 +1,42 @@
+{
+  "name": "lupik",
+  "productName": "Lupik",
+  "version": "__PKGVER__",
+  "description": "Lupik",
+  "author": "HXM3BXY",
+  "main": "main.js",
+  "dependencies": {
+    "electron-updater": "6.8.11"
+  },
+  "devDependencies": {
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "ru.lupik.app",
+    "productName": "Lupik",
+    "electronVersion": "45.8.3",
+    "asar": false,
+    "directories": { "output": "../dist" },
+    "files": ["**/*", "!package-lock.json"],
+    "electronLanguages": ["en-US", "ru"],
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "ЛУПИК",
+      "uninstallDisplayName": "ЛУПИК",
+      "deleteAppDataOnUninstall": false,
+      "differentialPackage": false,
+      "language": "1049",
+      "artifactName": "Lupik-Setup-__VER__.${ext}"
+    },
+    "publish": [{ "provider": "github", "owner": "HXM3BXY", "repo": "lupik-windows" }]
+  }
+}

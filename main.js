@@ -30,6 +30,7 @@ let quitting = false;   /* true только когда выходим по-на
 let notifMuted = false;
 let helloSeen = false;
 let micSeen = false;
+let UPD = null;         /* обновление: проверка новой версии, скачивание установщика, тихая установка */
 const pageErrors = [];
 
 function readVersion() {
@@ -97,11 +98,19 @@ ipcMain.on('lupik', (ev, m) => {
   switch (m.cmd) {
     case 'hello':
       helloSeen = true;
-      send('onVersion', { version: VER.version, build: VER.build, configured: false, touchbar: false });
+      send('onVersion', { version: VER.version, build: VER.build, configured: !!(UPD && UPD.configured), touchbar: false });
+      if (UPD) UPD.hello();
       break;
     case 'checkUpdate':
+      if (UPD) UPD.check();
+      else send('onUpdate', { kind: 'error', silent: false, msg: 'Обновления работают в установленной копии. Скачайте установщик со страницы Releases.' });
+      break;
     case 'applyUpdate':
-      send('onUpdate', { kind: 'error', silent: false, msg: 'В версии для Windows обновление ставится вручную: скачайте новую сборку на странице Releases.' });
+      if (UPD) UPD.apply();
+      else send('onUpdate', { kind: 'error', silent: false, msg: 'Обновления работают в установленной копии. Скачайте установщик со страницы Releases.' });
+      break;
+    case 'autoUpd':
+      if (UPD) UPD.setAuto(Number(m.on) === 1);
       break;
     case 'start':
       send('onStartError', 'Шлюз в версии для Windows пока недоступен. Отряд, чаты и звонки работают.');
@@ -282,6 +291,33 @@ function createTray() {
   }
 }
 
+/* ---------- обновление ---------- */
+function createUpdater() {
+  if (SMOKE) return;
+  try {
+    UPD = require('./updater').create({
+      app,
+      send,
+      log,
+      version: VER,
+      dir: app.getPath('userData'),
+      notify: (title, body) => {
+        if (notifMuted || !Notification.isSupported()) return;
+        try {
+          const n = new Notification({ title, body, icon: path.join(__dirname, 'icon.png') });
+          n.on('click', () => showWindow());
+          n.show();
+        } catch (e) { /* без уведомления */ }
+      },
+      beforeInstall: () => { quitting = true; }
+    });
+    log('обновление: ' + (UPD.configured ? 'настроено (установленная копия)' : 'не настроено (копия без установщика)'));
+  } catch (e) {
+    UPD = null;
+    log('обновление не запустилось: ' + (e && e.message));
+  }
+}
+
 /* ---------- запуск ---------- */
 if (!SMOKE && !app.requestSingleInstanceLock()) {
   app.quit();
@@ -293,6 +329,7 @@ if (!SMOKE && !app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(true));
     session.defaultSession.setPermissionCheckHandler(() => true);
     createTray();
+    createUpdater();
     createWindow();
   });
   app.on('before-quit', () => { quitting = true; });
