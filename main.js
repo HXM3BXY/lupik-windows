@@ -4,7 +4,7 @@
   Что есть: Отряд, чаты, друзья, звонки, кенты, радио, профиль, шайбы.
   Чего нет: шлюза для PS5 (он завязан на Mac) и Touch Bar.
 */
-const { app, BrowserWindow, ipcMain, Notification, clipboard, shell, session, Menu, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Notification, clipboard, shell, session, Menu, screen, Tray, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -25,6 +25,8 @@ if (process.platform === 'win32') app.setAppUserModelId('ru.lupik.app');
 if (SMOKE) app.setPath('userData', path.join(os.tmpdir(), 'lupik-smoke-' + process.pid));
 
 let win = null;
+let tray = null;        /* значок у часов: крестик прячет окно сюда, а не закрывает программу */
+let quitting = false;   /* true только когда выходим по-настоящему (меню значка, выключение Windows) */
 let notifMuted = false;
 let helloSeen = false;
 let micSeen = false;
@@ -121,7 +123,7 @@ ipcMain.on('lupik', (ev, m) => {
       if (!notifMuted && Notification.isSupported()) {
         try {
           const n = new Notification({ title: String(m.title || 'ЛУПИК'), body: String(m.body || ''), icon: path.join(__dirname, 'icon.png') });
-          n.on('click', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+          n.on('click', () => showWindow());
           n.show();
         } catch (e) { /* без уведомления */ }
       }
@@ -178,6 +180,15 @@ function createWindow() {
   win.on('hide', () => send('onVis', false));
   win.on('resize', saveBounds);
   win.on('move', saveBounds);
+  /* как на Mac: крестик прячет окно в трей, программа и звонок продолжают работать. Выход: значок у часов, правая кнопка, «Выйти».
+     Если значок не создался, прятать некуда, поэтому тогда крестик закрывает программу */
+  win.on('close', (e) => {
+    if (quitting || !tray) return;
+    e.preventDefault();
+    win.hide();
+    log('крестик: окно спрятано в трей');
+  });
+  win.on('session-end', () => { quitting = true; });
   win.on('closed', () => { win = null; app.quit(); });
 
   /* ссылки наружу открываем в обычном браузере, окно само никуда не уходит */
@@ -243,17 +254,47 @@ async function runSmoke() {
   app.exit(res.ok ? 0 : 1);
 }
 
+/* ---------- значок у часов ---------- */
+function showWindow() {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  win.show();
+  win.focus();
+  log('окно показано');
+}
+function createTray() {
+  if (SMOKE) return;
+  try {
+    const img = nativeImage.createFromPath(path.join(__dirname, 'icon.png')).resize({ width: 32, height: 32 });
+    tray = new Tray(img);
+    tray.setToolTip('ЛУПИК');
+    tray.setContextMenu(Menu.buildFromTemplate([
+      { label: 'Открыть ЛУПИК', click: showWindow },
+      { type: 'separator' },
+      { label: 'Выйти', click: () => { quitting = true; app.quit(); } }
+    ]));
+    tray.on('click', showWindow);
+    tray.on('double-click', showWindow);
+    log('значок у часов создан');
+  } catch (e) {
+    tray = null;
+    log('значок у часов не создался: ' + (e && e.message));
+  }
+}
+
 /* ---------- запуск ---------- */
 if (!SMOKE && !app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
+  app.on('second-instance', () => showWindow());
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     /* окно наше, грузит только свои файлы: микрофон, камера, уведомления разрешены без вопроса от оболочки */
     session.defaultSession.setPermissionRequestHandler((wc, permission, cb) => cb(true));
     session.defaultSession.setPermissionCheckHandler(() => true);
+    createTray();
     createWindow();
   });
+  app.on('before-quit', () => { quitting = true; });
   app.on('window-all-closed', () => app.quit());
 }
