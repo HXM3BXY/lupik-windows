@@ -92,6 +92,17 @@ function send(fn, obj) {
   } catch (e) { /* окно закрывается */ }
 }
 
+/* ---------- треки радио ----------
+   Общее радио: ведомый просит у оболочки трек, который лежит внутри программы (ui/tracks), и ждёт ответа onRadio.
+   Так же отвечает и Mac-часть: либо {f, b64}, либо {f, err:1}. Без этого ответа ведомый стоит на «Сейчас начнётся». */
+function radioTrack(name) {
+  if (!/^[A-Za-z0-9._-]{1,40}$/.test(name) || name.indexOf('..') >= 0) { send('onRadio', { f: name, err: 1 }); return; }
+  fs.readFile(path.join(__dirname, 'ui', 'tracks', name), (e, d) => {
+    if (e || !d || !d.length) { log('трек радио не прочитан: ' + name + (e ? ' (' + e.code + ')' : '')); send('onRadio', { f: name, err: 1 }); return; }
+    send('onRadio', { f: name, b64: d.toString('base64') });
+  });
+}
+
 /* ---------- команды из окна (то же, что на Mac приходит через window.webkit) ---------- */
 ipcMain.on('lupik', (ev, m) => {
   if (!m || typeof m.cmd !== 'string') return;
@@ -127,6 +138,7 @@ ipcMain.on('lupik', (ev, m) => {
     case 'copyText':
       if (typeof m.t === 'string' && m.t.length <= 64) clipboard.writeText(m.t);
       break;
+    case 'radiotrack': radioTrack(String(m.f || '')); break;
     case 'nmute': notifMuted = Number(m.on) === 1; break;
     case 'notify':
       if (!notifMuted && Notification.isSupported()) {

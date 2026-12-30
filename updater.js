@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 
-/* версия пакета для установщика: «2.65» и сборка 76 → «2.65.76». В окно возвращаем обратно «2.65» */
+/* версия пакета для установщика: «2.66» и сборка 77 → «2.66.77». В окно возвращаем обратно «2.66» */
 function uiVersion(pkgVer) {
   const p = String(pkgVer || '').split('.');
   return p.length > 2 ? p.slice(0, -1).join('.') : p.join('.');
@@ -34,7 +34,7 @@ function friendly(e) {
   o.app          — electron.app
   o.send(fn,obj) — отправить в окно
   o.log(text)    — в журнал
-  o.version      — { version:'2.65', build:76 } этой копии
+  o.version      — { version:'2.66', build:77 } этой копии
   o.dir          — папка для служебных файлов (userData)
   o.notify(t,b)  — системное уведомление
   o.beforeInstall() — вызвать перед выходом на установку (чтобы крестик не прятал окно в трей)
