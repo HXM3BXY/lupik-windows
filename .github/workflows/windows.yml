@@ -1,10 +1,15 @@
 name: Сборка для Windows
 
-# Запуск руками (кнопка "Run workflow" справа). Берёт окно программы из репозитория HXM3BXY/lupik (папка ui),
-# оболочку для Windows из этого репозитория, собирает программу, проверяет, что она запускается,
-# и кладёт архив на страницу "Releases" этого репозитория. Репозиторий lupik эта сборка не меняет.
+# Делает установщик Lupik-Setup-<версия>.exe и кладёт его на страницу Releases этого репозитория.
+# Программа, которую он ставит, сама проверяет эту страницу и обновляется (колокольчик, «Обновить»).
+# Запускается двумя способами:
+#   1) сама, раз в час: если в репозитории lupik (ветка main) вышла версия новее той, что здесь на Releases, собирает новую;
+#   2) руками: вкладка Actions, «Сборка для Windows», Run workflow (собирает всегда).
+# Репозиторий lupik эта сборка не меняет.
 
 on:
+  schedule:
+    - cron: "23 * * * *"
   workflow_dispatch:
     inputs:
       ui_branch:
@@ -23,16 +28,43 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      need: ${{ steps.c.outputs.need }}
+    steps:
+      - name: Нужна ли новая сборка
+        id: c
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -uo pipefail
+          if [ "$EVENT" = "workflow_dispatch" ]; then echo "need=true" >> "$GITHUB_OUTPUT"; echo "запуск руками: собираю"; exit 0; fi
+          LINE=$(curl -fsSL --max-time 30 "https://raw.githubusercontent.com/HXM3BXY/lupik/main/version.txt?t=$(date +%s)" | head -1 | tr -d '\r' || true)
+          VER=$(printf '%s' "$LINE" | cut -d' ' -f1)
+          BN=$(printf '%s' "$LINE" | cut -d' ' -f2)
+          if ! printf '%s' "$VER" | grep -Eq '^[0-9.]+$' || ! printf '%s' "$BN" | grep -Eq '^[0-9]+$'; then
+            echo "version.txt в lupik прочитать не вышло («$LINE»): ничего не делаю"
+            echo "need=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          OUT=$(curl -fsSL --max-time 30 "https://github.com/HXM3BXY/lupik-windows/releases/latest/download/latest.yml" 2>/dev/null | grep -E '^version:' | head -1 | sed 's/^version:[[:space:]]*//' | tr -d "\r'\"" || true)
+          echo "в lupik сейчас: $VER.$BN; на Releases: ${OUT:-ничего}"
+          if [ "$OUT" = "$VER.$BN" ]; then echo "need=false" >> "$GITHUB_OUTPUT"; echo "уже собрано"; else echo "need=true" >> "$GITHUB_OUTPUT"; echo "нужна новая сборка"; fi
+
   win:
+    needs: check
+    if: needs.check.outputs.need == 'true'
     runs-on: windows-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/checkout@v4
         with:
           repository: HXM3BXY/lupik
-          ref: ${{ inputs.ui_branch }}
+          ref: ${{ inputs.ui_branch || 'main' }}
           path: lupik
 
       - uses: actions/setup-node@v4
@@ -46,6 +78,7 @@ jobs:
           SRC=lupik
           read -r VER BN _ < "$SRC/version.txt" || true
           BN=$(printf '%s' "${BN:-0}" | tr -d '\r\n')
+          VER=$(printf '%s' "${VER:-}" | tr -d '\r\n')
           [ -n "${VER:-}" ] || { echo "::error::version.txt пустой"; exit 1; }
           IV=$(grep -o "U={cur:'[0-9.]*'" "$SRC/ui/index.html" | head -1 | tr -cd '0-9.' || true)
           if [ "$IV" != "$VER" ]; then
@@ -63,41 +96,38 @@ jobs:
             for f in $(grep -o '"f":"[^"]*"' "$SRC/ui/radio-tracks.js" | sed 's/"f":"//;s/"$//'); do [ -f "$SRC/ui/tracks/$f" ] || MISS="$MISS tracks/$f"; done
           fi
           if [ -n "$MISS" ]; then echo "::error::в ui не хватает файлов:$MISS"; exit 1; fi
+          for f in main.js preload.js updater.js icon.png icon.ico package-template.json; do
+            [ -f "$f" ] || { echo "::error::в репозитории lupik-windows нет файла $f: загрузите все файлы из архива"; exit 1; }
+          done
+          PKGVER="${VER}.${BN}"
           rm -rf stage; mkdir -p stage/app
-          cp main.js preload.js icon.png stage/app/
-          cp icon.ico stage/icon.ico
+          cp main.js preload.js updater.js icon.png icon.ico stage/app/
           cp -r "$SRC/ui" stage/app/ui
           rm -f stage/app/ui/*-typing.jpg
           printf '{"version":"%s","build":%s}\n' "$VER" "$BN" > stage/app/version.json
-          printf '{"name":"lupik","productName":"Lupik","version":"%s.0","description":"Lupik","main":"main.js"}\n' "$VER" > stage/app/package.json
+          sed -e "s/__PKGVER__/${PKGVER}/" -e "s/__VER__/${VER}/" package-template.json > stage/app/package.json
           echo "VER=$VER" >> "$GITHUB_ENV"
-          echo "== ЛУПИК v$VER (сборка $BN) для Windows, окно взято из ветки ${{ inputs.ui_branch }}"
+          echo "PKGVER=$PKGVER" >> "$GITHUB_ENV"
+          echo "== ЛУПИК v$VER (сборка $BN) для Windows, окно взято из ветки ${{ inputs.ui_branch || 'main' }}"
 
-      - name: Собрать программу
+      - name: Собрать установщик
         shell: bash
-        working-directory: stage
+        working-directory: stage/app
         run: |
           set -euo pipefail
-          npm init -y > /dev/null
-          npm install --no-audit --no-fund electron@45.8.3 @electron/packager@20.3.1
-          npx @electron/packager app Lupik --platform=win32 --arch=x64 --out=dist --overwrite --no-asar --icon=icon.ico --app-version="$VER" --win32metadata.ProductName=Lupik --win32metadata.FileDescription=Lupik
-          mv dist/Lupik-win32-x64 dist/Lupik
-          # из языковых файлов оставляем английский и русский: так архив меньше на десятки мегабайт
-          for f in dist/Lupik/locales/*.pak; do
-            case "$f" in
-              */en-US.pak|*/ru.pak) ;;
-              *) rm -f "$f" ;;
-            esac
-          done
-          cp ../README-Windows.txt dist/Lupik/README-Windows.txt
-          ls dist/Lupik | head -30
+          npm install --no-audit --no-fund
+          npx electron-builder --win nsis --x64 --publish never
+          ls -la ../dist
+          test -f "../dist/Lupik-Setup-${VER}.exe"
+          test -f ../dist/latest.yml
+          cat ../dist/latest.yml
 
       - name: Проверить, что программа запускается
         shell: pwsh
         working-directory: stage
         continue-on-error: true
         run: |
-          $exe = Join-Path $PWD 'dist\Lupik\Lupik.exe'
+          $exe = Join-Path $PWD 'dist\win-unpacked\Lupik.exe'
           $out = Join-Path $PWD 'smoke.json'
           $p = Start-Process -FilePath $exe -ArgumentList '--smoke', "--smoke-out=$out" -PassThru
           if (-not $p.WaitForExit(120000)) {
@@ -112,21 +142,45 @@ jobs:
           }
           Write-Host "== самопроверка прошла: окно загрузилось, связь с оболочкой работает"
 
-      - name: Упаковать и выложить на страницу Releases
+      - name: Проверить сам установщик (тихая установка и запуск)
+        shell: pwsh
+        working-directory: stage
+        continue-on-error: true
+        run: |
+          $setup = Join-Path $PWD ("dist\Lupik-Setup-" + $env:VER + ".exe")
+          $p = Start-Process -FilePath $setup -ArgumentList '/S' -PassThru
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); Write-Host "::error::установщик не закончил за 5 минут"; exit 1 }
+          Start-Sleep -Seconds 3
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Lupik'
+          $exe = Join-Path $dir 'Lupik.exe'
+          if (-not (Test-Path $exe)) { Write-Host "::error::установщик не положил Lupik.exe в $dir"; Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs') -ErrorAction SilentlyContinue | Format-Table; exit 1 }
+          if (-not (Test-Path (Join-Path $dir 'resources\app-update.yml'))) { Write-Host "::error::в установленной копии нет resources\app-update.yml: обновление работать не будет"; exit 1 }
+          Write-Host "== установлено в $dir"
+          Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("ярлык на рабочем столе: " + $_.Name) }
+          Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') -Filter *.lnk -ErrorAction SilentlyContinue | ForEach-Object { Write-Host ("ярлык в меню Пуск: " + $_.Name) }
+          $out = Join-Path $PWD 'smoke-installed.json'
+          $q = Start-Process -FilePath $exe -ArgumentList '--smoke', "--smoke-out=$out" -PassThru
+          if (-not $q.WaitForExit(120000)) { $q.Kill(); Write-Host "::error::установленная копия не ответила за 2 минуты"; exit 1 }
+          if (Test-Path $out) { Get-Content $out }
+          if ($q.ExitCode -ne 0) { Write-Host "::error::установленная копия не прошла самопроверку"; exit 1 }
+          Write-Host "== установленная копия запускается и отвечает"
+          $un = Join-Path $dir 'Uninstall Lupik.exe'
+          if (Test-Path $un) { Start-Process -FilePath $un -ArgumentList '/S' -Wait; Write-Host "== удаление работает" }
+
+      - name: Выложить на страницу Releases
         shell: bash
         working-directory: stage/dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          ZIP="Lupik-Windows-v${VER}.zip"
-          7z a -tzip -mx=5 "$ZIP" Lupik > /dev/null
-          ls -la "$ZIP"
           TAG="v${VER}"
-          NOTES="ЛУПИК ${VER} для Windows. Распакуйте архив, откройте папку Lupik и запустите Lupik.exe. Подробности в файле README-Windows.txt внутри папки."
+          EXE="Lupik-Setup-${VER}.exe"
+          NOTES="ЛУПИК ${VER} для Windows. Скачайте ${EXE} и запустите: программа установится сама, на рабочем столе появится ярлык. Дальше она обновляется сама: колокольчик, «Обновить»."
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$ZIP" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "$EXE" latest.yml --clobber --repo "$GITHUB_REPOSITORY"
+            gh release edit "$TAG" --latest --repo "$GITHUB_REPOSITORY"
           else
-            gh release create "$TAG" "$ZIP" --repo "$GITHUB_REPOSITORY" --title "ЛУПИК для Windows ${VER}" --notes "$NOTES" --latest
+            gh release create "$TAG" "$EXE" latest.yml --repo "$GITHUB_REPOSITORY" --title "ЛУПИК для Windows ${VER}" --notes "$NOTES" --latest
           fi
           echo "== готово: страница Releases, тег $TAG"
